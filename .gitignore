@@ -1,0 +1,17 @@
+*.iml
+.gradle/
+.kotlin/
+local.properties
+/.idea/
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+# Kunci rilis privat & kredensialnya tidak pernah masuk repo.
+keystore.properties
+*.keystore
+*.jks
+.DS_Store
