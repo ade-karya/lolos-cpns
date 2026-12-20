@@ -76,6 +76,8 @@ fun ReviewScreen(
     val ui by vm.ui.collectAsStateWithLifecycle()
     val items = ui.items
 
+    LaunchedEffect(Unit) { vm.load() }
+
     LaunchedEffect(ui.openSessionId) {
         val id = ui.openSessionId
         if (id != null) {

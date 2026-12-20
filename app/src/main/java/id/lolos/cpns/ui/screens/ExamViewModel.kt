@@ -49,6 +49,7 @@ class ExamViewModel @Inject constructor(
     val ui: StateFlow<ExamUiState> = _ui.asStateFlow()
 
     private var timerJob: Job? = null
+    private var lastAdvanceAt = 0L
 
     init {
         load()
@@ -112,6 +113,7 @@ class ExamViewModel @Inject constructor(
                 val state = _ui.value
                 val session = state.session ?: break
                 if (state.finishedSessionId != null || state.finishing) break
+                if (session.questions.isEmpty()) break
                 val ends = session.sectionEndsAt ?: break
                 val now = System.currentTimeMillis()
                 _ui.update { it.copy(nowMs = now) }
@@ -189,32 +191,38 @@ class ExamViewModel @Inject constructor(
         save(updated)
     }
 
-    /** Pindah ke subtes berikutnya; di subtes terakhir menyelesaikan sesi. */
+    /**
+     * Pindah ke subtes berikutnya; di subtes terakhir menyelesaikan sesi.
+     * Subtes kosong dilewati. Bila [expired] (waktu habis / sesi dilanjutkan lama),
+     * sisa waktu dibawa dari batas subtes sebelumnya agar total waktu tidak molor.
+     */
     fun advanceSection(expired: Boolean) {
         val state = _ui.value
         val session = state.session ?: return
         if (state.finishing || state.finishedSessionId != null) return
         val now = System.currentTimeMillis()
-        val nextIndex = session.currentSectionIndex + 1
-        if (nextIndex >= session.config.sections.size) {
-            finish()
-            return
+        if (now - lastAdvanceAt < 600L) return
+        lastAdvanceAt = now
+        _ui.update { it.copy(showFinishSectionDialog = false, showGrid = false) }
+
+        var next = session.currentSectionIndex + 1
+        var ends = if (expired) (session.sectionEndsAt ?: now) else now
+        while (next < session.config.sections.size) {
+            val spec = session.config.sections[next]
+            if (session.questions.any { it.q.section == spec.section }) {
+                val updated = session.copy(
+                    currentSectionIndex = next,
+                    currentQuestionIndex = firstIndexOfSection(session, next),
+                    sectionEndsAt = ends + spec.durationSec * 1000L,
+                )
+                _ui.update { it.copy(session = updated, nowMs = now) }
+                save(updated)
+                return
+            }
+            if (expired) ends += spec.durationSec * 1000L
+            next++
         }
-        val nextSpec = session.config.sections[nextIndex]
-        val updated = session.copy(
-            currentSectionIndex = nextIndex,
-            currentQuestionIndex = firstIndexOfSection(session, nextIndex),
-            sectionEndsAt = now + nextSpec.durationSec * 1000L,
-        )
-        _ui.update {
-            it.copy(
-                session = updated,
-                nowMs = now,
-                showGrid = false,
-                showFinishSectionDialog = false,
-            )
-        }
-        save(updated)
+        finish()
     }
 
     fun finish() {
@@ -231,13 +239,27 @@ class ExamViewModel @Inject constructor(
             } catch (t: CancellationException) {
                 throw t
             } catch (t: Throwable) {
-                _ui.update { it.copy(finishing = false, finishError = friendlyAiMessage(t)) }
-                startTimer()
+                val ends = _ui.value.session?.sectionEndsAt
+                val now = System.currentTimeMillis()
+                val expired = ends != null && now >= ends
+                _ui.update {
+                    it.copy(
+                        finishing = false,
+                        finishError = friendlyAiMessage(t),
+                        nowMs = if (expired) ends ?: it.nowMs else it.nowMs,
+                    )
+                }
+                // Hanya lanjutkan timer bila waktu subtes belum habis; bila habis,
+                // tunggu pengguna menekan "Coba lagi" agar tidak terjadi loop.
+                if (!expired) startTimer()
             }
         }
     }
 
-    fun requestExit() = _ui.update { it.copy(showExitDialog = true) }
+    fun requestExit() {
+        if (_ui.value.finishing) return
+        _ui.update { it.copy(showExitDialog = true) }
+    }
     fun dismissExit() = _ui.update { it.copy(showExitDialog = false) }
     fun requestFinishSection() = _ui.update { it.copy(showFinishSectionDialog = true) }
     fun dismissFinishSection() = _ui.update { it.copy(showFinishSectionDialog = false) }

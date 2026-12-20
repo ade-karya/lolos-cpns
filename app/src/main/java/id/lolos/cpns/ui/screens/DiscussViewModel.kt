@@ -183,10 +183,10 @@ class DiscussViewModel @Inject constructor(
         }
     }
 
-    fun retryLastError() {
+    fun retry(errorId: Long) {
         val messages = _ui.value.messages
         if (messages.any { it.streaming }) return
-        val errIdx = messages.indexOfLast { it.error }
+        val errIdx = messages.indexOfFirst { it.id == errorId && it.error }
         if (errIdx < 0) return
         val userIdx = (errIdx - 1 downTo 0).firstOrNull { messages[it].role == ChatMessage.USER } ?: return
         val userText = messages[userIdx].content

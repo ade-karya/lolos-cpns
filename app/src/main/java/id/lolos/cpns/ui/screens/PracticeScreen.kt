@@ -135,12 +135,16 @@ fun PracticeScreen(
 
             session == null -> {
                 AppTopBar(title = screenTitle, onBack = onExit)
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    ErrorCard("Sesi tidak ditemukan.")
-                    SecondaryButton("Kembali", onClick = onExit)
+                if (ui.finishedSessionId != null) {
+                    LoadingBlock("Menyiapkan hasil…")
+                } else {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ErrorCard("Sesi tidak ditemukan.")
+                        SecondaryButton("Kembali", onClick = onExit)
+                    }
                 }
             }
 

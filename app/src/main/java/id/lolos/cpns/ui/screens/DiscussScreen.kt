@@ -44,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import id.lolos.cpns.ai.ChatMessage
 import id.lolos.cpns.ai.TutorContext
 import id.lolos.cpns.core.Modes
@@ -98,18 +100,33 @@ fun DiscussScreen(
     val messages = ui.messages
     val busy = messages.any { it.streaming }
 
-    var input by remember { mutableStateOf("") }
+    var input by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length) {
-        if (messages.isNotEmpty()) {
-            val lastIndex = messages.size
-            if (listState.layoutInfo.totalItemsCount > 0) {
-                try {
-                    listState.animateScrollToItem(lastIndex)
-                } catch (_: Throwable) {
-                    // Abaikan: daftar bisa berubah saat animasi berjalan.
-                }
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty() && listState.layoutInfo.totalItemsCount > 0) {
+            try {
+                listState.animateScrollToItem(messages.size)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Abaikan: daftar bisa berubah saat animasi berjalan.
+            }
+        }
+    }
+
+    // Saat streaming, ikuti teks baru hanya bila pengguna sedang berada di bawah.
+    LaunchedEffect(messages.lastOrNull()?.content?.length) {
+        val last = messages.lastOrNull() ?: return@LaunchedEffect
+        if (!last.streaming || listState.layoutInfo.totalItemsCount == 0) return@LaunchedEffect
+        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+        if (lastVisible >= listState.layoutInfo.totalItemsCount - 1) {
+            try {
+                listState.scrollToItem(messages.size)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Abaikan.
             }
         }
     }
@@ -174,7 +191,7 @@ fun DiscussScreen(
                         items(items = messages, key = { it.id }) { msg ->
                             when {
                                 msg.role == ChatMessage.USER -> UserBubble(msg.content)
-                                msg.error -> ErrorBubble(msg.content, onRetry = { vm.retryLastError() })
+                                msg.error -> ErrorBubble(msg.content, onRetry = { vm.retry(msg.id) })
                                 else -> AssistantBubble(msg)
                             }
                         }
