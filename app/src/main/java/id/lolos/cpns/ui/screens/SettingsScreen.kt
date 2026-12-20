@@ -36,10 +36,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
@@ -50,11 +46,11 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import id.lolos.cpns.BuildConfig
-import id.lolos.cpns.ai.friendlyAiMessage
 import id.lolos.cpns.data.AiConfig
 import id.lolos.cpns.data.AiPresets
-import id.lolos.cpns.di.AppGraph
 import id.lolos.cpns.ui.components.AiWarningCard
 import id.lolos.cpns.ui.components.AppCard
 import id.lolos.cpns.ui.components.BrandMark
@@ -65,8 +61,6 @@ import id.lolos.cpns.ui.components.Pill
 import id.lolos.cpns.ui.components.PrimaryButton
 import id.lolos.cpns.ui.theme.SuccessPalette
 import id.lolos.cpns.ui.theme.WarningPalette
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
@@ -74,37 +68,22 @@ import kotlin.math.roundToInt
  * Semua perubahan AI langsung disimpan ke [id.lolos.cpns.data.SettingsStore].
  */
 @Composable
-fun SettingsScreen(graph: AppGraph) {
-    val scope = rememberCoroutineScope()
+fun SettingsScreen(vm: SettingsViewModel = hiltViewModel()) {
+    val ui by vm.ui.collectAsStateWithLifecycle()
     val uriHandler = LocalUriHandler.current
 
-    var ai by remember { mutableStateOf(graph.settings.aiConfig()) }
-    var showKey by remember { mutableStateOf(false) }
-    var testing by remember { mutableStateOf(false) }
-    var testResult by remember { mutableStateOf<String?>(null) }
-    var testOk by remember { mutableStateOf(false) }
-    var linkError by remember { mutableStateOf<String?>(null) }
-
-    var target by remember { mutableStateOf(graph.settings.current().dailyTarget.coerceIn(5, 100)) }
-
-    var showDelete by remember { mutableStateOf(false) }
-    var dataMessage by remember { mutableStateOf<String?>(null) }
-    var dataError by remember { mutableStateOf(false) }
-
-    val preset = ai.preset
-    val baseUrlMissing = preset.id == AiPresets.CUSTOM && ai.baseUrl.isBlank()
-    val canTest = ai.apiKey.isNotBlank() && ai.effectiveModel.isNotBlank() && !baseUrlMissing && !testing
-
-    fun resetTest() {
-        testResult = null
-        testOk = false
-    }
-
-    fun save(next: AiConfig) {
-        ai = next
-        graph.settings.updateAi(next)
-        resetTest()
-    }
+    val ai = ui.ai
+    val preset = ui.preset
+    val showKey = ui.showKey
+    val testing = ui.testing
+    val testResult = ui.testResult
+    val testOk = ui.testOk
+    val linkError = ui.linkError
+    val baseUrlMissing = ui.baseUrlMissing
+    val canTest = ui.canTest
+    val target = ui.target
+    val dataMessage = ui.dataMessage
+    val dataError = ui.dataError
 
     LazyColumn(
         modifier = Modifier
@@ -133,13 +112,7 @@ fun SettingsScreen(graph: AppGraph) {
                     items = AiPresets.all,
                     label = { it.label },
                     isSelected = { it.id == preset.id },
-                    onSelect = { p ->
-                        if (p.id != ai.providerId) {
-                            ai = graph.settings.applyPreset(p.id)
-                            linkError = null
-                            resetTest()
-                        }
-                    },
+                    onSelect = { p -> vm.selectPreset(p.id) },
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
@@ -169,11 +142,11 @@ fun SettingsScreen(graph: AppGraph) {
                     Spacer(Modifier.height(4.dp))
                     TextButton(
                         onClick = {
-                            linkError = null
+                            vm.clearLinkError()
                             try {
                                 uriHandler.openUri(url)
-                            } catch (t: Throwable) {
-                                linkError = "Tidak dapat membuka browser. Buka manual: $url"
+                            } catch (_: Throwable) {
+                                vm.linkFailed(url)
                             }
                         },
                     ) {
@@ -224,7 +197,7 @@ fun SettingsScreen(graph: AppGraph) {
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = ai.apiKey,
-                    onValueChange = { save(ai.copy(apiKey = it)) },
+                    onValueChange = { vm.updateAi(ai.copy(apiKey = it)) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("API key") },
                     placeholder = {
@@ -238,7 +211,7 @@ fun SettingsScreen(graph: AppGraph) {
                     visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     trailingIcon = {
-                        IconButton(onClick = { showKey = !showKey }) {
+                        IconButton(onClick = { vm.toggleShowKey() }) {
                             Icon(
                                 imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                                 contentDescription = if (showKey) "Sembunyikan API key" else "Tampilkan API key",
@@ -251,7 +224,7 @@ fun SettingsScreen(graph: AppGraph) {
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = ai.model,
-                    onValueChange = { save(ai.copy(model = it)) },
+                    onValueChange = { vm.updateAi(ai.copy(model = it)) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Model") },
                     placeholder = { Text(preset.defaultModel.ifBlank { "Nama model" }) },
@@ -279,13 +252,13 @@ fun SettingsScreen(graph: AppGraph) {
                         items = preset.modelSuggestions,
                         label = { it },
                         isSelected = { it == ai.effectiveModel },
-                        onSelect = { saran -> save(ai.copy(model = saran)) },
+                        onSelect = { saran -> vm.updateAi(ai.copy(model = saran)) },
                     )
                 }
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = ai.baseUrl,
-                    onValueChange = { save(ai.copy(baseUrl = it)) },
+                    onValueChange = { vm.updateAi(ai.copy(baseUrl = it)) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Base URL") },
                     placeholder = { Text(preset.defaultBaseUrl.ifBlank { "https://server-anda.com/v1" }) },
@@ -304,26 +277,7 @@ fun SettingsScreen(graph: AppGraph) {
                 Spacer(Modifier.height(12.dp))
                 PrimaryButton(
                     text = if (testing) "Menguji koneksi…" else "Uji koneksi",
-                    onClick = {
-                        val current = ai
-                        save(current)
-                        testing = true
-                        testResult = null
-                        scope.launch {
-                            try {
-                                val model = graph.ai.testConnection()
-                                testResult = "Terhubung! Model ${model.ifBlank { current.effectiveModel }} merespons."
-                                testOk = true
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (t: Throwable) {
-                                testResult = friendlyAiMessage(t)
-                                testOk = false
-                            } finally {
-                                testing = false
-                            }
-                        }
-                    },
+                    onClick = { vm.testConnection() },
                     enabled = canTest,
                     loading = testing,
                     icon = Icons.Rounded.Refresh,
@@ -362,10 +316,10 @@ fun SettingsScreen(graph: AppGraph) {
                 Spacer(Modifier.height(4.dp))
                 Slider(
                     value = target.toFloat(),
-                    onValueChange = { target = it.roundToInt() },
+                    onValueChange = { vm.setTarget(it.roundToInt()) },
                     valueRange = 5f..100f,
                     steps = 18,
-                    onValueChangeFinished = { graph.settings.setDailyTarget(target) },
+                    onValueChangeFinished = { vm.persistTarget() },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(
@@ -407,11 +361,7 @@ fun SettingsScreen(graph: AppGraph) {
                 )
                 Spacer(Modifier.height(8.dp))
                 TextButton(
-                    onClick = {
-                        dataMessage = null
-                        dataError = false
-                        showDelete = true
-                    },
+                    onClick = { vm.requestDelete() },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                 ) {
                     Icon(
@@ -504,28 +454,14 @@ fun SettingsScreen(graph: AppGraph) {
         }
     }
 
-    if (showDelete) {
+    if (ui.showDelete) {
         ConfirmDialog(
             title = "Hapus semua data?",
             message = "Seluruh riwayat sesi, hasil, dan daftar review soal salah akan dihapus permanen. Pengaturan AI tidak terhapus.",
             confirmText = "Hapus semua",
             danger = true,
-            onConfirm = {
-                showDelete = false
-                scope.launch {
-                    try {
-                        graph.repo.clearAllData()
-                        dataMessage = "Semua data belajar berhasil dihapus."
-                        dataError = false
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (t: Throwable) {
-                        dataMessage = friendlyAiMessage(t)
-                        dataError = true
-                    }
-                }
-            },
-            onDismiss = { showDelete = false },
+            onConfirm = { vm.confirmDelete() },
+            onDismiss = { vm.dismissDelete() },
         )
     }
 }

@@ -35,6 +35,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import id.lolos.cpns.ai.friendlyAiMessage
 import id.lolos.cpns.core.ExamTypes
 import id.lolos.cpns.core.Fmt
@@ -43,7 +45,6 @@ import id.lolos.cpns.core.Question
 import id.lolos.cpns.core.Sections
 import id.lolos.cpns.core.Session
 import id.lolos.cpns.core.SessionQuestion
-import id.lolos.cpns.di.AppGraph
 import id.lolos.cpns.ui.components.AppCard
 import id.lolos.cpns.ui.components.AppTopBar
 import id.lolos.cpns.ui.components.ConfirmDialog
@@ -69,201 +70,28 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun ExamScreen(
-    graph: AppGraph,
-    sessionId: String,
     onExit: () -> Unit,
     onFinished: (String) -> Unit,
+    vm: ExamViewModel = hiltViewModel(),
 ) {
-    var session by remember { mutableStateOf<Session?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var loadError by remember { mutableStateOf<String?>(null) }
-    var finishing by remember { mutableStateOf(false) }
-    var finishError by remember { mutableStateOf<String?>(null) }
-    var showExitDialog by remember { mutableStateOf(false) }
-    var showFinishSectionDialog by remember { mutableStateOf(false) }
-    var showGrid by remember { mutableStateOf(false) }
-    var navigated by remember { mutableStateOf(false) }
-    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
-    val scope = rememberCoroutineScope()
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val session = ui.session
+    val loading = ui.loading
+    val loadError = ui.loadError
+    val finishing = ui.finishing
+    val finishError = ui.finishError
+    val nowMs = ui.nowMs
 
-    fun sectionIndicesOf(s: Session): List<Int> {
-        val spec = s.config.sections.getOrNull(s.currentSectionIndex) ?: return emptyList()
-        return s.questions.mapIndexedNotNull { i, item -> if (item.q.section == spec.section) i else null }
-    }
-
-    fun currentGlobalIndex(s: Session): Int? {
-        val indices = sectionIndicesOf(s)
-        if (indices.isEmpty()) return null
-        val p = indices.indexOf(s.currentQuestionIndex).let { if (it >= 0) it else 0 }
-        return indices.getOrNull(p)
-    }
-
-    fun save(updated: Session) {
-        scope.launch {
-            try {
-                graph.repo.saveSession(updated)
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                // Gagal menyimpan tidak boleh menghentikan ujian; state lokal tetap dipakai.
-            }
+    LaunchedEffect(ui.finishedSessionId) {
+        val id = ui.finishedSessionId
+        if (id != null) {
+            vm.consumeFinished()
+            onFinished(id)
         }
-    }
-
-    fun selectOption(optionIndex: Int) {
-        val s = session ?: return
-        if (finishing) return
-        val idx = currentGlobalIndex(s) ?: return
-        if (idx !in s.questions.indices) return
-        if (optionIndex !in s.questions[idx].q.options.indices) return
-        val updated = s.copy(
-            questions = s.questions.toMutableList().also {
-                it[idx] = it[idx].copy(selectedIndex = optionIndex)
-            },
-        )
-        session = updated
-        save(updated)
-    }
-
-    fun toggleFlag() {
-        val s = session ?: return
-        if (finishing) return
-        val idx = currentGlobalIndex(s) ?: return
-        if (idx !in s.questions.indices) return
-        val updated = s.copy(
-            questions = s.questions.toMutableList().also {
-                it[idx] = it[idx].copy(flagged = !it[idx].flagged)
-            },
-        )
-        session = updated
-        save(updated)
-    }
-
-    fun goToOffset(delta: Int) {
-        val s = session ?: return
-        if (finishing) return
-        val indices = sectionIndicesOf(s)
-        if (indices.isEmpty()) return
-        val p = indices.indexOf(s.currentQuestionIndex).let { if (it >= 0) it else 0 }
-        val target = indices.getOrNull(p + delta) ?: return
-        if (target == s.currentQuestionIndex) return
-        val updated = s.copy(currentQuestionIndex = target)
-        session = updated
-        save(updated)
-    }
-
-    fun finish() {
-        if (finishing || navigated) return
-        val s = session ?: return
-        finishing = true
-        finishError = null
-        showFinishSectionDialog = false
-        scope.launch {
-            try {
-                val dur = ((System.currentTimeMillis() - s.startedAt) / 1000L).coerceAtLeast(0L)
-                val final = graph.repo.finishSession(s, dur)
-                navigated = true
-                onFinished(final.id)
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                finishing = false
-                finishError = friendlyAiMessage(t)
-            }
-        }
-    }
-
-    fun advanceSection(expired: Boolean) {
-        val s = session ?: return
-        if (finishing || navigated) return
-        if (expired) showFinishSectionDialog = false
-        showGrid = false
-        val now = System.currentTimeMillis()
-        val nextIndex = s.currentSectionIndex + 1
-        if (nextIndex >= s.config.sections.size) {
-            finish()
-            return
-        }
-        val nextSpec = s.config.sections[nextIndex]
-        val updated = s.copy(
-            currentSectionIndex = nextIndex,
-            currentQuestionIndex = firstIndexOfSection(s, nextIndex),
-            sectionEndsAt = now + nextSpec.durationSec * 1000L,
-        )
-        session = updated
-        scope.launch {
-            try {
-                graph.repo.saveSession(updated)
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-            }
-        }
-        nowMs = now
-    }
-
-    fun handleTimeUp() {
-        if (finishing || navigated) return
-        if (session == null) return
-        advanceSection(expired = true)
     }
 
     BackHandler {
-        if (session == null || loading) onExit() else showExitDialog = true
-    }
-
-    LaunchedEffect(sessionId) {
-        try {
-            val loaded = graph.repo.getSession(sessionId)
-            when {
-                loaded == null -> loadError = "Sesi tidak ditemukan."
-                loaded.finishedAt != null || loaded.summary != null -> {
-                    session = loaded
-                    onFinished(loaded.id)
-                }
-                else -> {
-                    var cur = loaded
-                    if (cur.sectionEndsAt == null) {
-                        val spec = cur.config.sections.getOrNull(cur.currentSectionIndex)
-                            ?: cur.config.sections.firstOrNull()
-                        val startIdx = firstIndexOfSection(cur, cur.currentSectionIndex)
-                        val ends = System.currentTimeMillis() + (spec?.durationSec ?: 0) * 1000L
-                        cur = cur.copy(sectionEndsAt = ends, currentQuestionIndex = startIdx)
-                        graph.repo.saveSession(cur)
-                    }
-                    session = cur
-                    nowMs = System.currentTimeMillis()
-                }
-            }
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            loadError = friendlyAiMessage(t)
-        } finally {
-            loading = false
-        }
-    }
-
-    LaunchedEffect(session?.id, session?.currentSectionIndex, session?.sectionEndsAt, finishing) {
-        val active = session ?: return@LaunchedEffect
-        if (active.config.sections.isEmpty() || active.questions.isEmpty()) return@LaunchedEffect
-        if (active.finishedAt != null || active.summary != null || active.sectionEndsAt == null) return@LaunchedEffect
-        if (finishing || navigated) return@LaunchedEffect
-        while (true) {
-            val now = System.currentTimeMillis()
-            nowMs = now
-            val ends = session?.sectionEndsAt ?: break
-            if (now >= ends) {
-                if (finishError == null) handleTimeUp() else nowMs = ends
-                break
-            }
-            delay(200)
-        }
-    }
-
-    LaunchedEffect(session?.id, session?.currentSectionIndex) {
-        val s = session ?: return@LaunchedEffect
-        if (s.config.sections.isEmpty() || s.questions.isEmpty()) return@LaunchedEffect
-        val spec = s.config.sections.getOrNull(s.currentSectionIndex) ?: return@LaunchedEffect
-        if (s.questions.none { it.q.section == spec.section }) {
-            advanceSection(expired = false)
-        }
+        if (session == null || loading) onExit() else vm.requestExit()
     }
 
     val remainingSec = session?.sectionEndsAt?.let {
@@ -346,7 +174,7 @@ fun ExamScreen(
                 AppTopBar(
                     title = title,
                     subtitle = "${Sections.longLabel(spec.section)} · Subtes ${safeIndex + 1}/${sections.size}",
-                    onBack = { showExitDialog = true },
+                    onBack = { vm.requestExit() },
                     actions = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Pill(
@@ -355,7 +183,7 @@ fun ExamScreen(
                                 icon = Icons.Rounded.Timer,
                                 modifier = Modifier.padding(end = 2.dp),
                             )
-                            IconButton(onClick = { showGrid = true }) {
+                            IconButton(onClick = { vm.toggleGrid() }) {
                                 Icon(
                                     imageVector = Icons.Rounded.GridView,
                                     contentDescription = "Daftar soal",
@@ -413,8 +241,8 @@ fun ExamScreen(
                                 selectedIndex = currentSq.selectedIndex,
                                 flagged = currentSq.flagged,
                                 enabled = !finishing,
-                                onToggleFlag = { toggleFlag() },
-                                onSelect = { selectOption(it) },
+                                onToggleFlag = { vm.toggleFlag() },
+                                onSelect = { vm.selectOption(it) },
                             )
                         }
                     }
@@ -424,7 +252,7 @@ fun ExamScreen(
                     finishError?.let { message ->
                         ErrorCard(
                             message = message,
-                            onRetry = { finish() },
+                            onRetry = { vm.finish() },
                             modifier = Modifier.padding(bottom = 8.dp),
                         )
                     }
@@ -434,7 +262,7 @@ fun ExamScreen(
                     ) {
                         SecondaryButton(
                             text = "Sebelumnya",
-                            onClick = { goToOffset(-1) },
+                            onClick = { vm.goToOffset(-1) },
                             enabled = pos > 0 && !finishing,
                             modifier = Modifier.weight(1f),
                         )
@@ -445,7 +273,7 @@ fun ExamScreen(
                                 else -> "Berikutnya"
                             },
                             onClick = {
-                                if (atLastQuestion) showFinishSectionDialog = true else goToOffset(1)
+                                if (atLastQuestion) vm.requestFinishSection() else vm.goToOffset(1)
                             },
                             enabled = !finishing,
                             loading = finishing && atLastQuestion,
@@ -464,7 +292,7 @@ fun ExamScreen(
                     }
                 }
 
-                if (showFinishSectionDialog) {
+                if (ui.showFinishSectionDialog) {
                     val unanswered = sectionIndices.count { i ->
                         s.questions.getOrNull(i)?.selectedIndex == null
                     }
@@ -484,17 +312,14 @@ fun ExamScreen(
                     ConfirmDialog(
                         title = if (isLastSection) "Selesaikan simulasi?" else "Akhiri subtes ${spec.section}?",
                         message = message,
-                        onConfirm = {
-                            showFinishSectionDialog = false
-                            advanceSection(expired = false)
-                        },
-                        onDismiss = { showFinishSectionDialog = false },
+                        onConfirm = { vm.advanceSection(expired = false) },
+                        onDismiss = { vm.dismissFinishSection() },
                         confirmText = if (isLastSection) "Selesai" else "Akhiri Subtes",
                         dismissText = "Periksa Lagi",
                     )
                 }
 
-                if (showGrid) {
+                if (ui.showGrid) {
                     QuestionGridSheet(
                         sectionLabel = Sections.label(spec.section),
                         sectionIndices = sectionIndices,
@@ -502,31 +327,24 @@ fun ExamScreen(
                         flaggedCount = flaggedInSection,
                         currentGlobalIndex = globalIdx,
                         questions = s.questions,
-                        onSelect = { gi ->
-                            val updated = session?.copy(currentQuestionIndex = gi)
-                            if (updated != null) {
-                                session = updated
-                                save(updated)
-                            }
-                            showGrid = false
-                        },
-                        onDismiss = { showGrid = false },
+                        onSelect = { gi -> vm.jumpTo(gi) },
+                        onDismiss = { vm.dismissGrid() },
                     )
                 }
             }
         }
     }
 
-    if (showExitDialog && session != null) {
+    if (ui.showExitDialog && session != null) {
         ConfirmDialog(
             title = "Keluar dari simulasi?",
             message = "Waktu subtes tetap berjalan di latar belakang. Jawaban dan posisi soal " +
                 "tersimpan, dan simulasi bisa dilanjutkan dari Beranda.",
             onConfirm = {
-                showExitDialog = false
+                vm.dismissExit()
                 onExit()
             },
-            onDismiss = { showExitDialog = false },
+            onDismiss = { vm.dismissExit() },
             confirmText = "Simpan & Keluar",
             dismissText = "Lanjut Mengerjakan",
         )

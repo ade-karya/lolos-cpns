@@ -36,9 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,16 +46,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import id.lolos.cpns.core.Fmt
 import id.lolos.cpns.core.Modes
-import id.lolos.cpns.core.Session
 import id.lolos.cpns.core.SessionBrief
-import id.lolos.cpns.core.StatsCalculator
 import id.lolos.cpns.core.StatsOverview
 import id.lolos.cpns.core.answeredCount
-import id.lolos.cpns.di.AppGraph
-import id.lolos.cpns.ui.Routes
+import id.lolos.cpns.ui.Dest
 import id.lolos.cpns.ui.components.AiWarningCard
 import id.lolos.cpns.ui.components.AppCard
 import id.lolos.cpns.ui.components.BrandMark
@@ -76,25 +72,17 @@ import java.time.LocalTime
 
 /** Tab Beranda: sapaan, lanjutkan sesi, menu utama, progres, tips, dan aktivitas terbaru. */
 @Composable
-fun HomeScreen(graph: AppGraph, onNavigate: (String) -> Unit) {
-    val settings by graph.settings.state.collectAsStateWithLifecycle()
-    val reviewCount by graph.repo.reviewCount.collectAsStateWithLifecycle()
-    var active by remember { mutableStateOf<Session?>(null) }
-    var stats by remember { mutableStateOf<StatsOverview?>(null) }
+fun HomeScreen(onNavigate: (Dest) -> Unit, vm: HomeViewModel = hiltViewModel()) {
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val settings = ui.settings
+    val reviewCount = ui.reviewCount
+    val active = ui.active
 
-    LaunchedEffect(Unit) {
-        try {
-            active = graph.repo.getActiveSession()
-            val sessions = graph.repo.listFinishedSessions(200)
-            stats = StatsCalculator.compute(sessions)
-        } catch (_: Throwable) {
-            // Biarkan null: kerangka tetap tampil tanpa data.
-        }
-    }
+    LaunchedEffect(Unit) { vm.refresh() }
 
     val tips = remember { learningTips() }
     val tip = remember(tips) { tips[LocalDate.now().dayOfYear % tips.size] }
-    val overview = stats
+    val overview = ui.stats
 
     LazyColumn(
         modifier = Modifier
@@ -119,6 +107,14 @@ fun HomeScreen(graph: AppGraph, onNavigate: (String) -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                val streak = overview?.currentStreakDays ?: 0
+                if (streak > 0) {
+                    Pill(
+                        text = "$streak hari",
+                        palette = WarningPalette,
+                        icon = Icons.Rounded.LocalFireDepartment,
+                    )
+                }
             }
         }
 
@@ -128,7 +124,7 @@ fun HomeScreen(graph: AppGraph, onNavigate: (String) -> Unit) {
                     AiWarningCard()
                     SecondaryButton(
                         text = "Atur API key di Pengaturan",
-                        onClick = { onNavigate(Routes.SETTINGS) },
+                        onClick = { onNavigate(Dest.Settings) },
                     )
                 }
             }
@@ -163,8 +159,8 @@ fun HomeScreen(graph: AppGraph, onNavigate: (String) -> Unit) {
                         icon = Icons.Rounded.PlayArrow,
                         onClick = {
                             onNavigate(
-                                if (session.config.timed) Routes.exam(session.id)
-                                else Routes.practice(session.id)
+                                if (session.config.timed) Dest.Exam(session.id)
+                                else Dest.Practice(session.id)
                             )
                         },
                     )
@@ -183,7 +179,7 @@ fun HomeScreen(graph: AppGraph, onNavigate: (String) -> Unit) {
                 iconBackground = InfoPalette.container,
                 title = "Simulasi CAT SKD",
                 description = "110 soal · 100 menit · TWK/TIU/TKP, aturan resmi & passing grade",
-                onClick = { onNavigate(Routes.SETUP_SIMULASI) },
+                onClick = { onNavigate(Dest.SimulasiSetup) },
             )
         }
 
@@ -194,7 +190,7 @@ fun HomeScreen(graph: AppGraph, onNavigate: (String) -> Unit) {
                 iconBackground = WarningPalette.container,
                 title = "Tryout SKB",
                 description = "Simulasi CAT SKB sesuai bidang formasi · 60–90 menit",
-                onClick = { onNavigate(Routes.SETUP_SKB) },
+                onClick = { onNavigate(Dest.SkbSetup) },
             )
         }
 
@@ -205,7 +201,7 @@ fun HomeScreen(graph: AppGraph, onNavigate: (String) -> Unit) {
                 iconBackground = Brand.PurpleSoft,
                 title = "Latihan per Kategori",
                 description = "TWK, TIU, TKP, atau SKB · umpan balik instan + tanya AI",
-                onClick = { onNavigate(Routes.SETUP_LATIHAN) },
+                onClick = { onNavigate(Dest.PracticeSetup) },
             )
         }
 
@@ -226,7 +222,7 @@ fun HomeScreen(graph: AppGraph, onNavigate: (String) -> Unit) {
                     title = "Review Soal Salah",
                     badge = if (reviewCount > 0) "$reviewCount soal" else "Kosong",
                     badgePalette = if (reviewCount > 0) DangerPalette else SuccessPalette,
-                    onClick = { onNavigate(Routes.REVIEW) },
+                    onClick = { onNavigate(Dest.Review) },
                 )
                 CompactMenuCard(
                     modifier = Modifier
@@ -238,7 +234,7 @@ fun HomeScreen(graph: AppGraph, onNavigate: (String) -> Unit) {
                     title = "Statistik & Progres",
                     badge = "${overview?.totalQuestions ?: 0} soal dikerjakan",
                     badgePalette = InfoPalette,
-                    onClick = { onNavigate(Routes.STATS) },
+                    onClick = { onNavigate(Dest.Stats) },
                 )
             }
         }
@@ -278,7 +274,7 @@ fun HomeScreen(graph: AppGraph, onNavigate: (String) -> Unit) {
                 SectionTitle("Aktivitas Terbaru")
             }
             items(recent.take(3), key = { "recent-${it.id}" }) { brief ->
-                RecentSessionCard(brief = brief, onClick = { onNavigate(Routes.result(brief.id)) })
+                RecentSessionCard(brief = brief, onClick = { onNavigate(Dest.Result(brief.id)) })
             }
         }
 

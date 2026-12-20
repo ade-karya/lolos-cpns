@@ -32,25 +32,21 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import id.lolos.cpns.ai.friendlyAiMessage
 import id.lolos.cpns.core.Fmt
 import id.lolos.cpns.core.Modes
 import id.lolos.cpns.core.Options
 import id.lolos.cpns.core.Question
 import id.lolos.cpns.core.Scoring
 import id.lolos.cpns.data.ReviewItem
-import id.lolos.cpns.di.AppGraph
 import id.lolos.cpns.ui.components.AppCard
 import id.lolos.cpns.ui.components.ConfirmDialog
 import id.lolos.cpns.ui.components.EmptyState
@@ -66,8 +62,6 @@ import id.lolos.cpns.ui.theme.InfoPalette
 import id.lolos.cpns.ui.theme.SoftPalette
 import id.lolos.cpns.ui.theme.SuccessPalette
 import id.lolos.cpns.ui.theme.WarningPalette
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 
 /**
  * Isi tab "Review Soal Salah": daftar soal yang belum dikuasai, bisa diperluas untuk
@@ -75,59 +69,20 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun ReviewScreen(
-    graph: AppGraph,
     onOpenSession: (String) -> Unit,
     onDiscuss: (String) -> Unit,
+    vm: ReviewViewModel = hiltViewModel(),
 ) {
-    var items by remember { mutableStateOf<List<ReviewItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var loadError by remember { mutableStateOf<String?>(null) }
-    var expandedId by remember { mutableStateOf<String?>(null) }
-    var creating by remember { mutableStateOf(false) }
-    var actionError by remember { mutableStateOf<String?>(null) }
-    var confirmClear by remember { mutableStateOf(false) }
-    var confirmRemove by remember { mutableStateOf<ReviewItem?>(null) }
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val items = ui.items
 
-    val reviewCount by graph.repo.reviewCount.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
-
-    fun load() {
-        scope.launch {
-            try {
-                items = graph.repo.listReviewItems()
-                loadError = null
-            } catch (t: CancellationException) {
-                throw t
-            } catch (t: Throwable) {
-                loadError = friendlyAiMessage(t)
-            } finally {
-                loading = false
-            }
+    LaunchedEffect(ui.openSessionId) {
+        val id = ui.openSessionId
+        if (id != null) {
+            vm.consumeOpenSession()
+            onOpenSession(id)
         }
     }
-
-    fun startReview() {
-        if (creating) return
-        creating = true
-        actionError = null
-        scope.launch {
-            try {
-                val s = graph.sessionFactory.createReviewSession()
-                creating = false
-                onOpenSession(s.id)
-            } catch (t: CancellationException) {
-                throw t
-            } catch (t: Throwable) {
-                creating = false
-                actionError = friendlyAiMessage(t)
-            }
-        }
-    }
-
-    LaunchedEffect(reviewCount) { load() }
-
-    val actionErrorValue = actionError
-    val loadErrorValue = loadError
 
     LazyColumn(
         modifier = Modifier
@@ -153,10 +108,10 @@ fun ReviewScreen(
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Pill("${items.size} soal menunggu", palette = WarningPalette)
-                        Pill("Total review: $reviewCount", palette = InfoPalette)
+                        Pill("Total review: ${ui.items.size}", palette = InfoPalette)
                     }
                     TextButton(
-                        onClick = { confirmClear = true },
+                        onClick = { vm.requestClearAll() },
                         modifier = Modifier.align(Alignment.End),
                     ) {
                         Text(
@@ -181,39 +136,33 @@ fun ReviewScreen(
                     PrimaryButton(
                         text = "Mulai Review (${items.size} soal)",
                         icon = Icons.Rounded.PlayArrow,
-                        loading = creating,
-                        enabled = !creating,
-                        onClick = { startReview() },
+                        loading = ui.creating,
+                        enabled = !ui.creating,
+                        onClick = { vm.startReview() },
                     )
                 }
             }
         }
 
-        if (actionErrorValue != null) {
+        ui.actionError?.let { message ->
             item(key = "action-error") {
-                ErrorCard(actionErrorValue, onRetry = { startReview() })
+                ErrorCard(message, onRetry = { vm.startReview() })
             }
         }
 
-        if (loadErrorValue != null) {
+        ui.loadError?.let { message ->
             item(key = "load-error") {
-                ErrorCard(
-                    message = loadErrorValue,
-                    onRetry = {
-                        loading = true
-                        load()
-                    },
-                )
+                ErrorCard(message = message, onRetry = { vm.retryLoad() })
             }
         }
 
-        if (loading && items.isEmpty()) {
+        if (ui.loading && items.isEmpty()) {
             item(key = "loading") {
                 LoadingBlock("Memuat daftar review…")
             }
         }
 
-        if (items.isEmpty() && !loading && loadErrorValue == null) {
+        if (items.isEmpty() && !ui.loading && ui.loadError == null) {
             item(key = "empty") {
                 EmptyState(
                     icon = Icons.Rounded.TaskAlt,
@@ -226,12 +175,10 @@ fun ReviewScreen(
         items(items, key = { it.question.id }) { review ->
             ReviewCard(
                 item = review,
-                expanded = expandedId == review.question.id,
-                onToggle = {
-                    expandedId = if (expandedId == review.question.id) null else review.question.id
-                },
+                expanded = ui.expandedId == review.question.id,
+                onToggle = { vm.toggleExpanded(review.question.id) },
                 onDiscuss = onDiscuss,
-                onRemove = { confirmRemove = review },
+                onRemove = { vm.requestRemove(review) },
             )
         }
 
@@ -245,33 +192,19 @@ fun ReviewScreen(
         }
     }
 
-    if (confirmClear) {
+    if (ui.confirmClear) {
         ConfirmDialog(
             title = "Hapus semua review?",
             message = "Seluruh ${items.size} soal akan dihapus dari daftar Review Soal Salah.",
             confirmText = "Hapus semua",
             dismissText = "Batal",
             danger = true,
-            onConfirm = {
-                confirmClear = false
-                scope.launch {
-                    try {
-                        graph.repo.clearReviewItems()
-                        items = emptyList()
-                        expandedId = null
-                        loadError = null
-                    } catch (t: CancellationException) {
-                        throw t
-                    } catch (t: Throwable) {
-                        loadError = friendlyAiMessage(t)
-                    }
-                }
-            },
-            onDismiss = { confirmClear = false },
+            onConfirm = { vm.confirmClearAll() },
+            onDismiss = { vm.dismissClearAll() },
         )
     }
 
-    val removing = confirmRemove
+    val removing = ui.confirmRemove
     if (removing != null) {
         ConfirmDialog(
             title = "Hapus soal dari review?",
@@ -279,21 +212,8 @@ fun ReviewScreen(
             confirmText = "Hapus",
             dismissText = "Batal",
             danger = true,
-            onConfirm = {
-                confirmRemove = null
-                scope.launch {
-                    try {
-                        graph.repo.removeReviewItem(removing.question.id)
-                        items = items.filterNot { it.question.id == removing.question.id }
-                        if (expandedId == removing.question.id) expandedId = null
-                    } catch (t: CancellationException) {
-                        throw t
-                    } catch (t: Throwable) {
-                        loadError = friendlyAiMessage(t)
-                    }
-                }
-            },
-            onDismiss = { confirmRemove = null },
+            onConfirm = { vm.confirmRemove(removing) },
+            onDismiss = { vm.dismissRemove() },
         )
     }
 }

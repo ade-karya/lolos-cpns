@@ -1,9 +1,19 @@
 package id.lolos.cpns
 
 import android.app.Application
-import id.lolos.cpns.di.AppGraph
+import dagger.hilt.android.HiltAndroidApp
+import id.lolos.cpns.data.LegacyDataImporter
+import javax.inject.Inject
 
-/** Application utama; menjaga satu [AppGraph] selama proses hidup. */
+/** Application utama; Hilt mengelola seluruh dependensi proses. */
+@HiltAndroidApp
 class CpnsApp : Application() {
-    val graph: AppGraph by lazy { AppGraph.get(this) }
+
+    @Inject
+    lateinit var legacyDataImporter: LegacyDataImporter
+
+    override fun onCreate() {
+        super.onCreate()
+        legacyDataImporter.importIfNeeded()
+    }
 }

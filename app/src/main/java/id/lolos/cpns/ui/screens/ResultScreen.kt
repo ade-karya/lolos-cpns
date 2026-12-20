@@ -33,11 +33,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,7 +42,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import id.lolos.cpns.ai.friendlyAiMessage
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import id.lolos.cpns.core.Fmt
 import id.lolos.cpns.core.Modes
 import id.lolos.cpns.core.Options
@@ -57,7 +55,6 @@ import id.lolos.cpns.core.Sections
 import id.lolos.cpns.core.Session
 import id.lolos.cpns.core.SessionQuestion
 import id.lolos.cpns.core.SessionSummary
-import id.lolos.cpns.di.AppGraph
 import id.lolos.cpns.ui.components.AppCard
 import id.lolos.cpns.ui.components.AppTopBar
 import id.lolos.cpns.ui.components.ChoiceChip
@@ -82,45 +79,14 @@ import java.util.Locale
 /** Layar hasil sesi: ringkasan skor, rincian subtes, dan bedah soal dengan pembahasan AI. */
 @Composable
 fun ResultScreen(
-    graph: AppGraph,
-    sessionId: String,
     onBack: () -> Unit,
     onHome: () -> Unit,
     onDiscuss: (String) -> Unit,
+    vm: ResultViewModel = hiltViewModel(),
 ) {
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var session by remember { mutableStateOf<Session?>(null) }
-    var expandedQuestionId by remember { mutableStateOf<String?>(null) }
-    var filterSection by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(sessionId) {
-        loading = true
-        error = null
-        try {
-            val loaded = graph.repo.getSession(sessionId)
-            if (loaded == null) {
-                error = "Sesi tidak ditemukan."
-            } else {
-                session = loaded
-            }
-        } catch (t: Throwable) {
-            error = friendlyAiMessage(t)
-        } finally {
-            loading = false
-        }
-    }
-
-    val current = session
-    val summary: SessionSummary? = remember(current) {
-        current?.let { s ->
-            s.summary ?: Scoring.summarize(
-                s,
-                durationSec = (((s.finishedAt ?: System.currentTimeMillis()) - s.startedAt)
-                    .coerceAtLeast(0L)) / 1000L,
-            )
-        }
-    }
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val current = ui.session
+    val summary = ui.summary
 
     Column(
         modifier = Modifier
@@ -136,7 +102,7 @@ fun ResultScreen(
         )
 
         when {
-            loading -> {
+            ui.loading -> {
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -147,7 +113,7 @@ fun ResultScreen(
                 }
             }
 
-            error != null -> {
+            ui.error != null -> {
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -155,7 +121,7 @@ fun ResultScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    ErrorCard(message = error ?: "Terjadi kendala.")
+                    ErrorCard(message = ui.error ?: "Terjadi kendala.")
                     SecondaryButton(text = "Kembali", onClick = onBack)
                 }
             }
@@ -165,12 +131,10 @@ fun ResultScreen(
                     modifier = Modifier.weight(1f),
                     session = current,
                     summary = summary,
-                    expandedQuestionId = expandedQuestionId,
-                    onToggleQuestion = { id ->
-                        expandedQuestionId = if (expandedQuestionId == id) null else id
-                    },
-                    filterSection = filterSection,
-                    onFilterChange = { filterSection = it },
+                    expandedQuestionId = ui.expandedQuestionId,
+                    onToggleQuestion = vm::toggleQuestion,
+                    filterSection = ui.filterSection,
+                    onFilterChange = vm::setFilter,
                     onDiscuss = onDiscuss,
                 )
                 Column(Modifier.padding(16.dp)) {

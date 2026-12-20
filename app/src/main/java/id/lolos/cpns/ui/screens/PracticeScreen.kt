@@ -36,10 +36,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,7 +46,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import id.lolos.cpns.ai.friendlyAiMessage
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import id.lolos.cpns.core.Modes
 import id.lolos.cpns.core.Options
 import id.lolos.cpns.core.Question
@@ -57,7 +55,6 @@ import id.lolos.cpns.core.Scoring
 import id.lolos.cpns.core.Sections
 import id.lolos.cpns.core.Session
 import id.lolos.cpns.core.answeredCount
-import id.lolos.cpns.di.AppGraph
 import id.lolos.cpns.ui.components.AppCard
 import id.lolos.cpns.ui.components.AppTopBar
 import id.lolos.cpns.ui.components.ConfirmDialog
@@ -75,8 +72,6 @@ import id.lolos.cpns.ui.theme.InfoPalette
 import id.lolos.cpns.ui.theme.SoftPalette
 import id.lolos.cpns.ui.theme.SuccessPalette
 import id.lolos.cpns.ui.theme.WarningPalette
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 
 /**
  * Layar latihan/review non-timed: satu soal per layar, umpan balik langsung setelah menjawab.
@@ -84,126 +79,33 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun PracticeScreen(
-    graph: AppGraph,
-    sessionId: String,
     onExit: () -> Unit,
     onFinished: (String) -> Unit,
     onDiscuss: (String) -> Unit,
+    vm: PracticeViewModel = hiltViewModel(),
 ) {
-    var session by remember { mutableStateOf<Session?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var loadError by remember { mutableStateOf<String?>(null) }
-    var savingError by remember { mutableStateOf<String?>(null) }
-    var finishing by remember { mutableStateOf(false) }
-    var showExitDialog by remember { mutableStateOf(false) }
-    var navigating by remember { mutableStateOf(false) }
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val session = ui.session
+    val loading = ui.loading
+    val loadError = ui.loadError
+    val savingError = ui.savingError
+    val finishing = ui.finishing
 
-    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    LaunchedEffect(sessionId) {
-        loading = true
-        loadError = null
-        try {
-            val s = graph.repo.getSession(sessionId)
-            when {
-                s == null -> loadError = "Sesi tidak ditemukan."
-                s.finishedAt != null || s.summary != null -> {
-                    if (!navigating) {
-                        navigating = true
-                        onFinished(s.id)
-                    }
-                }
-                else -> {
-                    session = s.copy(
-                        practiceIndex = s.practiceIndex.coerceIn(
-                            0,
-                            maxOf(0, s.questions.size - 1),
-                        ),
-                    )
-                }
-            }
-        } catch (t: CancellationException) {
-            throw t
-        } catch (t: Throwable) {
-            loadError = friendlyAiMessage(t)
-        } finally {
-            loading = false
+    LaunchedEffect(ui.finishedSessionId) {
+        val id = ui.finishedSessionId
+        if (id != null) {
+            vm.consumeFinished()
+            onFinished(id)
         }
     }
 
-    BackHandler { showExitDialog = true }
-
-    fun finish() {
-        if (finishing || navigating) return
-        val s = session ?: return
-        finishing = true
-        savingError = null
-        scope.launch {
-            try {
-                val dur = ((System.currentTimeMillis() - s.startedAt) / 1000L).coerceAtLeast(0L)
-                val final = graph.repo.finishSession(s, dur)
-                navigating = true
-                onFinished(final.id)
-            } catch (t: CancellationException) {
-                throw t
-            } catch (t: Throwable) {
-                finishing = false
-                savingError = friendlyAiMessage(t)
-            }
-        }
-    }
-
-    fun next() {
-        val s = session ?: return
-        if (s.practiceIndex >= s.questions.lastIndex) return
-        val updated = s.copy(practiceIndex = s.practiceIndex + 1)
-        session = updated
-        savingError = null
-        scope.launch {
-            try {
-                graph.repo.saveSession(updated)
-            } catch (t: CancellationException) {
-                throw t
-            } catch (t: Throwable) {
-                savingError = friendlyAiMessage(t)
-            }
-        }
-    }
-
-    fun answer(optionIndex: Int) {
-        val s = session ?: return
-        if (finishing) return
-        val i = s.practiceIndex
-        val sq = s.questions.getOrNull(i) ?: return
-        if (sq.selectedIndex != null) return
-        val updated = s.copy(
-            questions = s.questions.toMutableList().also {
-                it[i] = it[i].copy(selectedIndex = optionIndex)
-            },
-        )
-        session = updated
-        savingError = null
-        scope.launch {
-            try {
-                graph.repo.saveSession(updated)
-                graph.repo.syncReviewForAnswer(sq.q, optionIndex, s.config.mode)
-            } catch (t: CancellationException) {
-                throw t
-            } catch (t: Throwable) {
-                savingError = friendlyAiMessage(t)
-            }
-        }
-    }
-
-    fun skip() {
-        val s = session ?: return
-        if (s.practiceIndex >= s.questions.lastIndex) finish() else next()
-    }
+    BackHandler { vm.requestExit() }
 
     val screenTitle = when {
         session?.config?.mode == Modes.REVIEW -> "Review Soal Salah"
-        session != null -> "Latihan ${Sections.label(session?.config?.sections?.firstOrNull()?.section ?: "")}".trim()
+        session != null -> "Latihan ${Sections.label(session.config.sections.firstOrNull()?.section ?: "")}".trim()
         else -> "Latihan"
     }
 
@@ -267,7 +169,7 @@ fun PracticeScreen(
                 AppTopBar(
                     title = screenTitle,
                     subtitle = "Soal ${idx + 1} dari $total · ${Sections.longLabel(q.section)}",
-                    onBack = { showExitDialog = true },
+                    onBack = { vm.requestExit() },
                 )
 
                 Column(Modifier.padding(horizontal = 16.dp)) {
@@ -346,7 +248,7 @@ fun PracticeScreen(
                                     index = i,
                                     selectedIndex = sq.selectedIndex,
                                     answered = answered,
-                                    onSelect = { answer(it) },
+                                    onSelect = { vm.answer(it) },
                                 )
                             }
 
@@ -378,13 +280,13 @@ fun PracticeScreen(
                         )
                         SecondaryButton(
                             text = "Lewati soal ini",
-                            onClick = { skip() },
+                            onClick = { vm.skip() },
                         )
                     } else if (idx < total - 1) {
                         PrimaryButton(
                             text = "Soal Berikutnya",
                             icon = Icons.Rounded.ArrowForward,
-                            onClick = { next() },
+                            onClick = { vm.next() },
                         )
                     } else {
                         PrimaryButton(
@@ -392,7 +294,7 @@ fun PracticeScreen(
                             icon = Icons.Rounded.CheckCircle,
                             loading = finishing,
                             enabled = !finishing,
-                            onClick = { finish() },
+                            onClick = { vm.finish() },
                         )
                     }
                 }
@@ -400,17 +302,17 @@ fun PracticeScreen(
         }
     }
 
-    if (showExitDialog) {
+    if (ui.showExitDialog) {
         ConfirmDialog(
             title = "Keluar dari latihan?",
             message = "Jawaban dan posisi soal tersimpan. Kamu bisa melanjutkan nanti dari Beranda.",
             confirmText = "Simpan & Keluar",
             dismissText = "Lanjut Latihan",
             onConfirm = {
-                showExitDialog = false
+                vm.dismissExit()
                 onExit()
             },
-            onDismiss = { showExitDialog = false },
+            onDismiss = { vm.dismissExit() },
         )
     }
 }

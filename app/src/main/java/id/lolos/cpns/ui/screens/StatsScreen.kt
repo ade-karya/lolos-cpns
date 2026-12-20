@@ -29,12 +29,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,15 +38,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import id.lolos.cpns.ai.friendlyAiMessage
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import id.lolos.cpns.core.Fmt
 import id.lolos.cpns.core.Modes
 import id.lolos.cpns.core.SectionStat
-import id.lolos.cpns.core.Session
 import id.lolos.cpns.core.SessionBrief
-import id.lolos.cpns.core.StatsCalculator
 import id.lolos.cpns.core.StatsOverview
-import id.lolos.cpns.di.AppGraph
 import id.lolos.cpns.ui.components.AppCard
 import id.lolos.cpns.ui.components.EmptyState
 import id.lolos.cpns.ui.components.ErrorCard
@@ -69,21 +63,11 @@ import java.time.LocalDate
  * jadi layar ini tidak menambah padding sistem atau Scaffold sendiri.
  */
 @Composable
-fun StatsScreen(graph: AppGraph, onOpenResult: (String) -> Unit) {
-    var sessions by remember { mutableStateOf<List<Session>?>(null) }
-    var loadError by remember { mutableStateOf<String?>(null) }
-    var refreshKey by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(refreshKey) {
-        try {
-            sessions = graph.repo.listFinishedSessions(500)
-            loadError = null
-        } catch (t: Throwable) {
-            loadError = friendlyAiMessage(t)
-        }
-    }
-
-    val stats = remember(sessions) { sessions?.let { StatsCalculator.compute(it) } }
+fun StatsScreen(onOpenResult: (String) -> Unit, vm: StatsViewModel = hiltViewModel()) {
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val sessions = ui.sessions
+    val loadError = ui.loadError
+    val stats = ui.stats
 
     LazyColumn(
         modifier = Modifier
@@ -106,7 +90,7 @@ fun StatsScreen(graph: AppGraph, onOpenResult: (String) -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton(onClick = { refreshKey++ }) {
+                IconButton(onClick = { vm.load() }) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
                         contentDescription = "Muat ulang",
@@ -119,7 +103,7 @@ fun StatsScreen(graph: AppGraph, onOpenResult: (String) -> Unit) {
         val error = loadError
         if (error != null) {
             item(key = "error") {
-                ErrorCard(message = error, onRetry = { refreshKey++ })
+                ErrorCard(message = error, onRetry = { vm.load() })
             }
         }
 

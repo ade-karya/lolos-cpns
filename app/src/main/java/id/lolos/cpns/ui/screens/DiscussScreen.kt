@@ -42,10 +42,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,14 +51,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import id.lolos.cpns.ai.ChatMessage
 import id.lolos.cpns.ai.TutorContext
-import id.lolos.cpns.ai.friendlyAiMessage
 import id.lolos.cpns.core.Modes
 import id.lolos.cpns.core.Options
 import id.lolos.cpns.core.Scoring
-import id.lolos.cpns.di.AppGraph
-import id.lolos.cpns.ui.Routes
+import id.lolos.cpns.ui.Dest
 import id.lolos.cpns.ui.components.AppCard
 import id.lolos.cpns.ui.components.AppTopBar
 import id.lolos.cpns.ui.components.ChoiceChip
@@ -74,20 +72,6 @@ import id.lolos.cpns.ui.theme.DangerPalette
 import id.lolos.cpns.ui.theme.InfoPalette
 import id.lolos.cpns.ui.theme.SuccessPalette
 import id.lolos.cpns.ui.theme.WarningPalette
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-
-/** Model pesan untuk UI chat (bukan kontrak API). */
-private data class UiMsg(
-    val id: Long,
-    val role: String,
-    val content: String,
-    val streaming: Boolean = false,
-    val error: Boolean = false,
-    val retryText: String? = null,
-)
 
 private val SUGGESTIONS = listOf(
     "Jelaskan jawaban soal ini",
@@ -99,53 +83,23 @@ private val SUGGESTIONS = listOf(
 
 /**
  * Layar tanya-jawab pembahasan soal dengan "Kak Lolos" (full screen).
- * [sessionId] boleh [Routes.REVIEW_SESSION_ID] bila dibuka dari daftar review.
+ * [sessionId] boleh [Dest.REVIEW_SESSION_ID] bila dibuka dari daftar review.
  */
 @Composable
 fun DiscussScreen(
-    graph: AppGraph,
-    sessionId: String,
-    questionId: String,
     onBack: () -> Unit,
+    vm: DiscussViewModel = hiltViewModel(),
 ) {
-    var context by remember { mutableStateOf<TutorContext?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var loadError by remember { mutableStateOf<String?>(null) }
-    var contextExpanded by remember { mutableStateOf(false) }
-
-    var messages by remember { mutableStateOf(listOf<UiMsg>()) }
-    var nextId by remember { mutableLongStateOf(1L) }
-    var input by remember { mutableStateOf("") }
-    var job by remember { mutableStateOf<Job?>(null) }
-
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val context = ui.context
+    val loading = ui.loading
+    val loadError = ui.loadError
+    val contextExpanded = ui.contextExpanded
+    val messages = ui.messages
     val busy = messages.any { it.streaming }
-    val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
 
-    LaunchedEffect(sessionId, questionId) {
-        loading = true
-        loadError = null
-        try {
-            val q = graph.repo.findQuestion(questionId)
-            val s = if (sessionId == Routes.REVIEW_SESSION_ID) null else graph.repo.getSession(sessionId)
-            val sq = s?.questions?.firstOrNull { it.q.id == questionId }
-            if (q == null) {
-                loadError = "Soal tidak ditemukan."
-            } else {
-                context = TutorContext(
-                    question = q,
-                    selectedIndex = sq?.selectedIndex,
-                    earned = sq?.selectedIndex?.let { Scoring.scoreFor(q, it) },
-                    mode = s?.config?.mode ?: Modes.REVIEW,
-                    sessionTitle = s?.title ?: "Review Soal Salah",
-                )
-            }
-        } catch (t: Throwable) {
-            loadError = friendlyAiMessage(t)
-        } finally {
-            loading = false
-        }
-    }
+    var input by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length) {
         if (messages.isNotEmpty()) {
@@ -160,94 +114,8 @@ fun DiscussScreen(
         }
     }
 
-    fun launchReply(
-        ctx: TutorContext,
-        history: List<ChatMessage>,
-        userText: String,
-        asstId: Long,
-    ) {
-        job = scope.launch {
-            try {
-                graph.tutor.reply(ctx, history, userText) { delta ->
-                    if (delta.isNotEmpty()) {
-                        scope.launch(Dispatchers.Main.immediate) {
-                            messages = messages.map {
-                                if (it.id == asstId) it.copy(content = it.content + delta) else it
-                            }
-                        }
-                    }
-                }
-                messages = messages.map {
-                    if (it.id == asstId) {
-                        val text = it.content
-                        it.copy(
-                            streaming = false,
-                            content = text.ifBlank { "(Tidak ada jawaban dari AI. Coba lagi.)" },
-                            error = text.isBlank(),
-                        )
-                    } else {
-                        it
-                    }
-                }
-            } catch (e: CancellationException) {
-                messages = messages.map {
-                    if (it.id == asstId) {
-                        it.copy(streaming = false, content = it.content.ifBlank { "Dihentikan." })
-                    } else {
-                        it
-                    }
-                }
-            } catch (t: Throwable) {
-                messages = messages.map {
-                    if (it.id == asstId) {
-                        it.copy(
-                            streaming = false,
-                            error = true,
-                            content = "Gagal mendapat jawaban: ${friendlyAiMessage(t)}",
-                        )
-                    } else {
-                        it
-                    }
-                }
-            } finally {
-                job = null
-            }
-        }
-    }
-
-    fun send(text: String) {
-        val ctx = context ?: return
-        val trimmed = text.trim()
-        if (trimmed.isEmpty() || messages.any { it.streaming }) return
-        input = ""
-        val userMsg = UiMsg(nextId++, ChatMessage.USER, trimmed)
-        val asstId = nextId++
-        val placeholder = UiMsg(asstId, ChatMessage.ASSISTANT, "", streaming = true)
-        val historyBefore = messages
-            .filter { !it.error && !it.streaming && it.content.isNotBlank() }
-            .map { ChatMessage(it.role, it.content) }
-        messages = messages + userMsg + placeholder
-        launchReply(ctx, historyBefore, trimmed, asstId)
-    }
-
-    fun retryLastError() {
-        if (messages.any { it.streaming }) return
-        val errIdx = messages.indexOfLast { it.error }
-        if (errIdx < 0) return
-        val userIdx = (errIdx - 1 downTo 0).firstOrNull { messages[it].role == ChatMessage.USER } ?: return
-        val userText = messages[userIdx].content
-        val history = messages.subList(0, userIdx)
-            .filter { !it.error && !it.streaming && it.content.isNotBlank() }
-            .map { ChatMessage(it.role, it.content) }
-        val ctx = context ?: return
-        messages = messages.filterIndexed { i, _ -> i != errIdx }
-        val newId = nextId++
-        messages = messages + UiMsg(newId, ChatMessage.ASSISTANT, "", streaming = true)
-        launchReply(ctx, history, userText, newId)
-    }
-
     BackHandler {
-        job?.cancel()
+        vm.stop()
         onBack()
     }
 
@@ -265,7 +133,7 @@ fun DiscussScreen(
                 "${it.question.section} · ${it.question.topic.ifBlank { "Umum" }}"
             } ?: "Pembahasan AI",
             onBack = {
-                job?.cancel()
+                vm.stop()
                 onBack()
             },
         )
@@ -292,7 +160,7 @@ fun DiscussScreen(
                     QuestionContextCard(
                         context = ctx,
                         expanded = contextExpanded,
-                        onToggle = { contextExpanded = !contextExpanded },
+                        onToggle = { vm.toggleContext() },
                     )
                     LazyColumn(
                         modifier = Modifier
@@ -306,7 +174,7 @@ fun DiscussScreen(
                         items(items = messages, key = { it.id }) { msg ->
                             when {
                                 msg.role == ChatMessage.USER -> UserBubble(msg.content)
-                                msg.error -> ErrorBubble(msg.content, onRetry = { retryLastError() })
+                                msg.error -> ErrorBubble(msg.content, onRetry = { vm.retryLastError() })
                                 else -> AssistantBubble(msg)
                             }
                         }
@@ -315,15 +183,19 @@ fun DiscussScreen(
                         SuggestionRow(
                             suggestions = SUGGESTIONS,
                             enabled = !busy,
-                            onPick = { send(it) },
+                            onPick = { vm.send(it) },
                         )
                     }
                     InputBar(
                         value = input,
                         onValueChange = { input = it },
                         busy = busy,
-                        onSend = { send(input) },
-                        onStop = { job?.cancel() },
+                        onSend = {
+                        val text = input
+                        input = ""
+                        vm.send(text)
+                    },
+                        onStop = { vm.stop() },
                     )
                 }
             }

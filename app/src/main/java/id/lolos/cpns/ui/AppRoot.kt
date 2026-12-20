@@ -1,14 +1,16 @@
 package id.lolos.cpns.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.RateReview
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -21,18 +23,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
-import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import androidx.navigation.navArgument
-import id.lolos.cpns.di.AppGraph
+import androidx.navigation.toRoute
+import id.lolos.cpns.ui.components.LoadingBlock
 import id.lolos.cpns.ui.screens.DiscussScreen
 import id.lolos.cpns.ui.screens.ExamScreen
 import id.lolos.cpns.ui.screens.HomeScreen
@@ -50,191 +52,164 @@ import id.lolos.cpns.ui.screens.StatsScreen
  * Akar navigasi aplikasi:
  * - Tab (Beranda, Review, Statistik, Pengaturan) dibungkus Scaffold + NavigationBar.
  * - Layar alur (setup, ujian, latihan, hasil, diskusi, onboarding) full-screen.
+ * Rute didefinisikan type-safe lewat [Dest].
  */
 @Composable
-fun AppRoot() {
-    val context = LocalContext.current
-    val graph = remember { AppGraph.get(context) }
+fun AppRoot(vm: AppShellViewModel = hiltViewModel()) {
     val navController = rememberNavController()
-    val startDestination = remember {
-        if (graph.settings.current().onboarded) Routes.HOME else Routes.ONBOARDING
-    }
+    val start by vm.startDestination.collectAsStateWithLifecycle()
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        NavHost(navController = navController, startDestination = startDestination) {
-            appGraph(graph, navController)
+        val initial = start
+        if (initial == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                LoadingBlock("Menyiapkan aplikasi…")
+            }
+        } else {
+            val startDestination = remember { initial }
+            NavHost(navController = navController, startDestination = startDestination) {
+                appGraph(navController)
+            }
         }
     }
 }
 
-private fun NavGraphBuilder.appGraph(graph: AppGraph, navController: NavHostController) {
-    composable(Routes.ONBOARDING) {
+private fun NavGraphBuilder.appGraph(navController: NavHostController) {
+    composable<Dest.Onboarding> {
         OnboardingScreen(
-            graph = graph,
             onDone = {
-                navController.navigate(Routes.HOME) {
-                    popUpTo(Routes.ONBOARDING) { inclusive = true }
+                navController.navigate(Dest.Home) {
+                    popUpTo<Dest.Onboarding> { inclusive = true }
                 }
             },
         )
     }
 
-    composable(Routes.HOME) {
-        TabScaffold(Routes.HOME, graph, navController) {
+    composable<Dest.Home> {
+        TabScaffold(Dest.Home, navController) {
             HomeScreen(
-                graph = graph,
-                onNavigate = { route -> navController.openFromHome(route) },
+                onNavigate = { dest -> navController.openFromHome(dest) },
             )
         }
     }
 
-    composable(Routes.REVIEW) {
-        TabScaffold(Routes.REVIEW, graph, navController) {
+    composable<Dest.Review> {
+        TabScaffold(Dest.Review, navController) {
             ReviewScreen(
-                graph = graph,
-                onOpenSession = { id -> navController.navigate(Routes.practice(id)) },
-                onDiscuss = { questionId -> navController.navigate(Routes.discussReview(questionId)) },
+                onOpenSession = { id -> navController.navigate(Dest.Practice(id)) },
+                onDiscuss = { questionId -> navController.navigate(Dest.discussReview(questionId)) },
             )
         }
     }
 
-    composable(Routes.STATS) {
-        TabScaffold(Routes.STATS, graph, navController) {
+    composable<Dest.Stats> {
+        TabScaffold(Dest.Stats, navController) {
             StatsScreen(
-                graph = graph,
-                onOpenResult = { id -> navController.navigate(Routes.result(id)) },
+                onOpenResult = { id -> navController.navigate(Dest.Result(id)) },
             )
         }
     }
 
-    composable(Routes.SETTINGS) {
-        TabScaffold(Routes.SETTINGS, graph, navController) {
-            SettingsScreen(graph = graph)
+    composable<Dest.Settings> {
+        TabScaffold(Dest.Settings, navController) {
+            SettingsScreen()
         }
     }
 
-    composable(Routes.SETUP_SIMULASI) {
+    composable<Dest.SimulasiSetup> {
         SimulasiSetupScreen(
-            graph = graph,
             onBack = { navController.popBackStack() },
             onStarted = { id ->
-                navController.navigate(Routes.exam(id)) {
-                    popUpTo(Routes.SETUP_SIMULASI) { inclusive = true }
+                navController.navigate(Dest.Exam(id)) {
+                    popUpTo<Dest.SimulasiSetup> { inclusive = true }
                 }
             },
         )
     }
 
-    composable(Routes.SETUP_LATIHAN) {
+    composable<Dest.PracticeSetup> {
         PracticeSetupScreen(
-            graph = graph,
             onBack = { navController.popBackStack() },
             onStarted = { id ->
-                navController.navigate(Routes.practice(id)) {
-                    popUpTo(Routes.SETUP_LATIHAN) { inclusive = true }
+                navController.navigate(Dest.Practice(id)) {
+                    popUpTo<Dest.PracticeSetup> { inclusive = true }
                 }
             },
         )
     }
 
-    composable(Routes.SETUP_SKB) {
+    composable<Dest.SkbSetup> {
         SkbSetupScreen(
-            graph = graph,
             onBack = { navController.popBackStack() },
             onStarted = { id ->
-                navController.navigate(Routes.exam(id)) {
-                    popUpTo(Routes.SETUP_SKB) { inclusive = true }
+                navController.navigate(Dest.Exam(id)) {
+                    popUpTo<Dest.SkbSetup> { inclusive = true }
                 }
             },
         )
     }
 
-    composable(
-        route = Routes.EXAM,
-        arguments = listOf(navArgument("sessionId") { type = NavType.StringType }),
-    ) { entry ->
-        val sessionId = entry.arguments?.getString("sessionId").orEmpty()
+    composable<Dest.Exam> {
         ExamScreen(
-            graph = graph,
-            sessionId = sessionId,
             onExit = { navController.popBackStack() },
             onFinished = { id ->
-                navController.navigate(Routes.result(id)) {
-                    popUpTo(Routes.EXAM) { inclusive = true }
+                navController.navigate(Dest.Result(id)) {
+                    popUpTo<Dest.Exam> { inclusive = true }
                 }
             },
         )
     }
 
-    composable(
-        route = Routes.PRACTICE,
-        arguments = listOf(navArgument("sessionId") { type = NavType.StringType }),
-    ) { entry ->
-        val sessionId = entry.arguments?.getString("sessionId").orEmpty()
+    composable<Dest.Practice> { entry ->
+        val args = entry.toRoute<Dest.Practice>()
         PracticeScreen(
-            graph = graph,
-            sessionId = sessionId,
             onExit = { navController.popBackStack() },
             onFinished = { id ->
-                navController.navigate(Routes.result(id)) {
-                    popUpTo(Routes.PRACTICE) { inclusive = true }
+                navController.navigate(Dest.Result(id)) {
+                    popUpTo<Dest.Practice> { inclusive = true }
                 }
             },
-            onDiscuss = { questionId -> navController.navigate(Routes.discuss(sessionId, questionId)) },
+            onDiscuss = { questionId ->
+                navController.navigate(Dest.Discuss(args.sessionId, questionId))
+            },
         )
     }
 
-    composable(
-        route = Routes.RESULT,
-        arguments = listOf(navArgument("sessionId") { type = NavType.StringType }),
-    ) { entry ->
-        val sessionId = entry.arguments?.getString("sessionId").orEmpty()
+    composable<Dest.Result> { entry ->
+        val args = entry.toRoute<Dest.Result>()
         ResultScreen(
-            graph = graph,
-            sessionId = sessionId,
             onBack = { navController.popBackStack() },
             onHome = {
-                navController.navigate(Routes.HOME) {
-                    popUpTo(Routes.HOME) { inclusive = false }
+                navController.navigate(Dest.Home) {
+                    popUpTo<Dest.Home> { inclusive = false }
                     launchSingleTop = true
                 }
             },
-            onDiscuss = { questionId -> navController.navigate(Routes.discuss(sessionId, questionId)) },
+            onDiscuss = { questionId ->
+                navController.navigate(Dest.Discuss(args.sessionId, questionId))
+            },
         )
     }
 
-    composable(
-        route = Routes.DISCUSS,
-        arguments = listOf(
-            navArgument("sessionId") { type = NavType.StringType },
-            navArgument("questionId") { type = NavType.StringType },
-        ),
-    ) { entry ->
-        val sessionId = entry.arguments?.getString("sessionId").orEmpty()
-        val questionId = entry.arguments?.getString("questionId").orEmpty()
-        DiscussScreen(
-            graph = graph,
-            sessionId = sessionId,
-            questionId = questionId,
-            onBack = { navController.popBackStack() },
-        )
+    composable<Dest.Discuss> {
+        DiscussScreen(onBack = { navController.popBackStack() })
     }
 }
 
 /** Bungkus layar tab dengan Scaffold + NavigationBar bawah. */
 @Composable
 private fun TabScaffold(
-    route: String,
-    graph: AppGraph,
+    tab: Dest,
     navController: NavHostController,
+    vm: TabViewModel = hiltViewModel(),
     content: @Composable () -> Unit,
 ) {
-    val reviewCount by graph.repo.reviewCount.collectAsStateWithLifecycle()
+    val reviewCount by vm.reviewCount.collectAsStateWithLifecycle()
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             AppBottomBar(
-                currentRoute = route,
+                currentTab = tab,
                 reviewCount = reviewCount,
                 onSelect = { target -> navController.navigateTab(target) },
             )
@@ -252,24 +227,29 @@ private fun TabScaffold(
 
 @Composable
 private fun AppBottomBar(
-    currentRoute: String,
+    currentTab: Dest,
     reviewCount: Int,
-    onSelect: (String) -> Unit,
+    onSelect: (Dest) -> Unit,
 ) {
-    NavigationBar(
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-    ) {
+    Column {
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
+        NavigationBar(
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+        ) {
         NavigationBarItem(
-            selected = currentRoute == Routes.HOME,
-            onClick = { onSelect(Routes.HOME) },
+            selected = currentTab == Dest.Home,
+            onClick = { onSelect(Dest.Home) },
             icon = { Icon(Icons.Rounded.Home, contentDescription = "Beranda") },
             label = { Text("Beranda") },
             colors = navItemColors(),
         )
         NavigationBarItem(
-            selected = currentRoute == Routes.REVIEW,
-            onClick = { onSelect(Routes.REVIEW) },
+            selected = currentTab == Dest.Review,
+            onClick = { onSelect(Dest.Review) },
             icon = {
                 BadgedBox(
                     badge = {
@@ -285,19 +265,20 @@ private fun AppBottomBar(
             colors = navItemColors(),
         )
         NavigationBarItem(
-            selected = currentRoute == Routes.STATS,
-            onClick = { onSelect(Routes.STATS) },
+            selected = currentTab == Dest.Stats,
+            onClick = { onSelect(Dest.Stats) },
             icon = { Icon(Icons.Rounded.BarChart, contentDescription = "Statistik") },
             label = { Text("Statistik") },
             colors = navItemColors(),
         )
         NavigationBarItem(
-            selected = currentRoute == Routes.SETTINGS,
-            onClick = { onSelect(Routes.SETTINGS) },
+            selected = currentTab == Dest.Settings,
+            onClick = { onSelect(Dest.Settings) },
             icon = { Icon(Icons.Rounded.Settings, contentDescription = "Pengaturan") },
             label = { Text("Pengaturan") },
             colors = navItemColors(),
         )
+        }
     }
 }
 
@@ -311,19 +292,15 @@ private fun navItemColors() = NavigationBarItemDefaults.colors(
 )
 
 /** Pindah tab ala navigasi bawah: simpan state tab sebelumnya & hindari tumpukan ganda. */
-private fun NavHostController.navigateTab(route: String) {
-    navigate(route) {
-        popUpTo(Routes.HOME) { saveState = true }
+private fun NavHostController.navigateTab(dest: Dest) {
+    navigate(dest) {
+        popUpTo<Dest.Home> { saveState = true }
         launchSingleTop = true
         restoreState = true
     }
 }
 
 /** Navigasi dari Beranda: rute tab memakai navigasi tab, rute alur memakai push biasa. */
-private fun NavHostController.openFromHome(route: String) {
-    if (route in Routes.tabRoutes) {
-        navigateTab(route)
-    } else {
-        navigate(route)
-    }
+private fun NavHostController.openFromHome(dest: Dest) {
+    if (dest in Dest.tabs) navigateTab(dest) else navigate(dest)
 }

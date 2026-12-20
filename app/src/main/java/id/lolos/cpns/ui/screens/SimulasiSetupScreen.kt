@@ -21,20 +21,17 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import id.lolos.cpns.ai.friendlyAiMessage
 import id.lolos.cpns.core.PassingGrade
 import id.lolos.cpns.core.Sections
-import id.lolos.cpns.di.AppGraph
 import id.lolos.cpns.ui.components.AiWarningCard
 import id.lolos.cpns.ui.components.AppCard
 import id.lolos.cpns.ui.components.AppTopBar
@@ -44,59 +41,31 @@ import id.lolos.cpns.ui.components.ProgressPanel
 import id.lolos.cpns.ui.components.SecondaryButton
 import id.lolos.cpns.ui.components.SectionBadge
 import id.lolos.cpns.ui.theme.Brand
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 
 /** Halaman persiapan simulasi CAT SKD: aturan resmi, penilaian, dan pembuatan soal AI. */
 @Composable
 fun SimulasiSetupScreen(
-    graph: AppGraph,
     onBack: () -> Unit,
     onStarted: (String) -> Unit,
+    vm: SimulasiSetupViewModel = hiltViewModel(),
 ) {
-    val settings by graph.settings.state.collectAsStateWithLifecycle()
-    val configured = settings.ai.isConfigured
-    val scope = rememberCoroutineScope()
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val configured = ui.configured
+    val generating = ui.generating
+    val progress = ui.progress
+    val status = ui.status
+    val error = ui.error
 
-    var generating by remember { mutableStateOf(false) }
-    var progress by remember { mutableStateOf(0f) }
-    var status by remember { mutableStateOf("Menyiapkan…") }
-    var error by remember { mutableStateOf<String?>(null) }
-    var job by remember { mutableStateOf<Job?>(null) }
-
-    fun start() {
-        if (generating) return
-        generating = true
-        error = null
-        progress = 0f
-        status = "Menyiapkan…"
-        job = scope.launch {
-            try {
-                val session = graph.sessionFactory.createSkdSimulation { p, msg ->
-                    scope.launch(Dispatchers.Main.immediate) {
-                        if (generating) {
-                            progress = p.coerceIn(0f, 1f)
-                            status = msg
-                        }
-                    }
-                }
-                generating = false
-                onStarted(session.id)
-            } catch (e: CancellationException) {
-                generating = false
-                progress = 0f
-                status = "Dibatalkan"
-            } catch (t: Throwable) {
-                generating = false
-                error = friendlyAiMessage(t)
-            }
+    LaunchedEffect(ui.startedSessionId) {
+        val id = ui.startedSessionId
+        if (id != null) {
+            vm.consumeStarted()
+            onStarted(id)
         }
     }
 
     BackHandler {
-        if (generating) job?.cancel() else onBack()
+        if (generating) vm.cancel() else onBack()
     }
 
     Column(
@@ -109,7 +78,7 @@ fun SimulasiSetupScreen(
         AppTopBar(
             title = "Simulasi CAT SKD",
             subtitle = "Aturan resmi CAT BKN · 110 soal · 100 menit",
-            onBack = { if (!generating) onBack() else job?.cancel() },
+            onBack = { if (!generating) onBack() else vm.cancel() },
         )
 
         LazyColumn(
@@ -223,7 +192,7 @@ fun SimulasiSetupScreen(
 
             error?.let { message ->
                 item(key = "error") {
-                    ErrorCard(message = message, onRetry = { start() })
+                    ErrorCard(message = message, onRetry = { vm.start() })
                 }
             }
 
@@ -241,14 +210,14 @@ fun SimulasiSetupScreen(
             if (generating) {
                 SecondaryButton(
                     text = "Batalkan pembuatan",
-                    onClick = { job?.cancel() },
+                    onClick = { vm.cancel() },
                 )
             } else {
                 PrimaryButton(
                     text = if (error != null) "Coba Lagi" else "Mulai Simulasi",
                     enabled = configured,
                     icon = Icons.Rounded.PlayArrow,
-                    onClick = { start() },
+                    onClick = { vm.start() },
                 )
                 if (!configured) {
                     Spacer(Modifier.height(8.dp))

@@ -17,7 +17,7 @@ Aplikasi Android (Kotlin + Jetpack Compose + Material 3) untuk mempersiapkan **S
 | **Tanya AI (Kak Lolos)** | Chat pembahasan per soal (dari hasil, review, atau saat latihan): streaming jawaban, saran pertanyaan cepat, tombol Stop, coba lagi. Konteks soal, kunci/skor TKP, dan jawabanmu ikut dikirim ke AI. |
 | **Statistik & Progres** | Ringkasan sesi, soal, akurasi, rata-rata skor, streak harian, grafik aktivitas 7 hari, penguasaan per subtes, kelulusan simulasi, riwayat sesi. |
 | **Pengaturan AI** | Gemini native (bawaan) atau OpenAI-kompatibel: OpenAI, OpenRouter, DeepSeek, Groq, atau server sendiri (base URL + model + API key). Tombol **Uji koneksi**. |
-| **Onboarding & Privasi** | Alur awal berisi penjelasan + pengaturan API key. Semua data belajar di SQLite lokal; API key di SharedPreferences privat dan hanya dikirim ke penyedia AI yang dipilih. |
+| **Onboarding & Privasi** | Alur awal berisi penjelasan + pengaturan API key. Semua data belajar di Room lokal; API key di DataStore privat dan hanya dikirim ke penyedia AI yang dipilih. |
 
 ### Aturan penilaian yang dipakai
 
@@ -96,25 +96,29 @@ app/src/main/java/id/lolos/cpns/
 │   ├── QuestionGeneratorImpl.kt      # Batching, dedup, retry, progres
 │   └── TutorImpl.kt                  # Chat pembahasan streaming
 ├── data/
-│   ├── Repo.kt / RepositoryImpl.kt   # Kontrak + SQLiteOpenHelper (sessions, review_items)
+│   ├── Repo.kt / RepositoryImpl.kt   # Kontrak + implementasi Room (sessions, review_items)
+│   ├── db/                          # Entitas Room, DAO, database, mapper JSON
 │   ├── SessionFactory.kt             # Merakit sesi simulasi/tryout/latihan/review
-│   ├── Settings.kt                   # SharedPreferences + StateFlow
+│   ├── Settings.kt                   # DataStore Preferences + StateFlow
 │   └── AiPresets.kt                  # Preset penyedia AI
-├── di/AppGraph.kt                    # Wadah dependensi sederhana
+├── di/                              # Modul Hilt (database, scope aplikasi, layanan AI)
 └── ui/
-    ├── AppRoot.kt / AppRoutes.kt     # Navigasi Compose + bottom bar
-    ├── theme/                        # Warna, tipografi, Material3 light/dark
+    ├── AppRoot.kt / Nav.kt           # Navigasi type-safe (kotlinx.serialization) + bottom bar
+    ├── AppShellViewModel.kt         # Layar awal & badge review
+    ├── theme/                        # Warna, tipografi, bentuk, Material3 light/dark
     ├── components/Common.kt          # Komponen UI bersama
-    └── screens/                      # Onboarding, Home, Settings, SimulasiSetup, Exam, Result,
-                                      # PracticeSetup, SkbSetup, Practice, Review, Discuss, Stats
+    └── screens/                      # Tiap layar + ViewModel-nya (Onboarding, Home, Settings,
+                                      # SimulasiSetup, Exam, Result, PracticeSetup, SkbSetup,
+                                      # Practice, Review, Discuss, Stats)
 ```
 
-- **Tanpa framework DI/Room/ViewModel** — dependensi dibuat manual (`AppGraph`), penyimpanan memakai `SQLiteOpenHelper` + `kotlinx.serialization`, state UI memakai `remember`/`mutableStateOf` + coroutine.
-- **Skema SQLite** `lolos_cpns.db`:
+- **Arsitektur Jetpack:** Hilt (DI), Room (database), DataStore (pengaturan), ViewModel + StateFlow (state tiap layar), Navigation Compose type-safe (rute `@Serializable`), Compose + Material3 (UI), OkHttp + kotlinx.serialization (jaringan & JSON), coroutines (async). Tidak memakai Retrofit atau Coil karena tidak ada kebutuhan gambar/endpoint REST generik.
+- **Skema Room** `lolos_cpns_room.db`:
   - `sessions(id PK, mode, exam, field, title, started_at, finished_at, total_score, max_score, passed, summary_json, data_json)` — `data_json` menyimpan `Session` lengkap (termasuk progres untuk melanjutkan).
   - `review_items(question_id PK, question_json, section, topic, added_at, wrong_count, last_wrong_at, source_mode)`.
-- **Navigasi:** tab `home`, `review`, `stats`, `settings` (Scaffold + NavigationBar, badge jumlah review); rute penuh `onboarding`, `setup/simulasi`, `setup/latihan`, `setup/skb`, `exam/{sessionId}`, `practice/{sessionId}`, `result/{sessionId}`, `discuss/{sessionId}/{questionId}`.
-- **Dependensi utama:** AGP 8.7.3, Kotlin 2.0.20, Compose BOM 2024.10.01 (Material3), navigation-compose 2.8.1, lifecycle 2.8.6, OkHttp 4.12.0, kotlinx-serialization-json 1.7.3, coroutines 1.8.1, JUnit4 + MockWebServer untuk tes.
+  - Saat pertama dibuka setelah update, data dari database SQLite manual versi 1.0.0 (`lolos_cpns.db`) diimpor sekali ke Room lalu file lama diganti nama menjadi `lolos_cpns.db.imported`.
+- **Navigasi:** tab `Home`, `Review`, `Stats`, `Settings` (Scaffold + NavigationBar, badge jumlah review); rute penuh `Onboarding`, `SimulasiSetup`, `PracticeSetup`, `SkbSetup`, `Exam(sessionId)`, `Practice(sessionId)`, `Result(sessionId)`, `Discuss(sessionId, questionId)`.
+- **Dependensi utama:** AGP 8.7.3, Kotlin 2.0.20, KSP, Compose BOM 2024.10.01 (Material3), navigation-compose 2.8.1, lifecycle 2.8.6, Hilt 2.52, Room 2.6.1, DataStore 1.1.1, OkHttp 4.12.0, kotlinx-serialization-json 1.7.3, coroutines 1.8.1, JUnit4 + MockWebServer untuk tes.
 
 ---
 
@@ -159,7 +163,7 @@ Mencakup:
 ## Privasi & Batasan
 
 - Data sesi, jawaban, statistik, dan daftar review disimpan di database lokal aplikasi. Tidak ada akun, server backend, iklan, atau analytics.
-- API key disimpan di SharedPreferences privat (`MODE_PRIVATE`) dan dikirim hanya ke endpoint penyedia AI yang dipilih pengguna. Base URL kustom memakai HTTPS (cleartext traffic dinonaktifkan).
+- API key disimpan di DataStore privat aplikasi dan dikirim hanya ke endpoint penyedia AI yang dipilih pengguna. Base URL kustom memakai HTTPS (cleartext traffic dinonaktifkan).
 - Yang dikirim ke AI: permintaan pembuatan soal (kisi-kisi, preferensi) dan pesan chat pembahasan beserta konteks soal/jawaban.
 - Kualitas & kecepatan pembuatan soal bergantung pada penyedia, model, kuota, dan koneksi. Generator sudah membatch, memvalidasi, dan mengulang otomatis, tetapi soal AI tetap bisa keliru — gunakan sebagai bahan latihan.
 - Aplikasi tidak memiliki emulator/uji instrumentasi di lingkungan build ini; verifikasi dilakukan lewat kompilasi penuh, unit test JVM, dan pemeriksaan APK rilis bertanda tangan.

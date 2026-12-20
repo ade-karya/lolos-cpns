@@ -32,22 +32,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import id.lolos.cpns.ai.friendlyAiMessage
 import id.lolos.cpns.core.SkbFields
 import id.lolos.cpns.core.SkbFormat
-import id.lolos.cpns.di.AppGraph
 import id.lolos.cpns.ui.components.AiWarningCard
 import id.lolos.cpns.ui.components.AppCard
 import id.lolos.cpns.ui.components.AppTopBar
@@ -58,10 +54,6 @@ import id.lolos.cpns.ui.components.ProgressPanel
 import id.lolos.cpns.ui.components.SecondaryButton
 import id.lolos.cpns.ui.theme.InfoPalette
 import id.lolos.cpns.ui.theme.WarningPalette
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 
 private fun paketHint(paketId: String): String =
     if (paketId == SkbFormat.ringkas.id) {
@@ -72,58 +64,31 @@ private fun paketHint(paketId: String): String =
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SkbSetupScreen(graph: AppGraph, onBack: () -> Unit, onStarted: (String) -> Unit) {
-    var paketId by remember { mutableStateOf(SkbFormat.penuh.id) }
-    val paket = SkbFormat.byId(paketId)
-    var fieldId by remember { mutableStateOf(SkbFields.all.first().id) }
-    val field = SkbFields.byId(fieldId)
-    var formasi by remember { mutableStateOf("") }
+fun SkbSetupScreen(
+    onBack: () -> Unit,
+    onStarted: (String) -> Unit,
+    vm: SkbSetupViewModel = hiltViewModel(),
+) {
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val paket = SkbFormat.byId(ui.paketId)
+    val field = SkbFields.byId(ui.fieldId)
+    val formasi = ui.formasi
+    val configured = ui.configured
+    val generating = ui.generating
+    val progress = ui.progress
+    val status = ui.status
+    val error = ui.error
 
-    var generating by remember { mutableStateOf(false) }
-    var progress by remember { mutableFloatStateOf(0f) }
-    var status by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    var job by remember { mutableStateOf<Job?>(null) }
-
-    val scope = rememberCoroutineScope()
-    val settings by graph.settings.state.collectAsStateWithLifecycle()
-    val configured = settings.ai.isConfigured
-
-    fun start() {
-        if (generating) return
-        generating = true
-        error = null
-        progress = 0f
-        status = "Menyiapkan…"
-        job = scope.launch {
-            try {
-                val s = graph.sessionFactory.createSkbTryout(
-                    paket = paket,
-                    field = field,
-                    formasi = formasi.trim().ifEmpty { null },
-                ) { p, msg ->
-                    scope.launch(Dispatchers.Main.immediate) {
-                        if (generating) {
-                            progress = p.coerceIn(0f, 1f)
-                            status = msg
-                        }
-                    }
-                }
-                generating = false
-                onStarted(s.id)
-            } catch (e: CancellationException) {
-                generating = false
-                progress = 0f
-                status = "Dibatalkan"
-            } catch (t: Throwable) {
-                generating = false
-                error = friendlyAiMessage(t)
-            }
+    LaunchedEffect(ui.startedSessionId) {
+        val id = ui.startedSessionId
+        if (id != null) {
+            vm.consumeStarted()
+            onStarted(id)
         }
     }
 
     BackHandler {
-        if (generating) job?.cancel() else onBack()
+        if (generating) vm.cancel() else onBack()
     }
 
     Column(
@@ -137,7 +102,7 @@ fun SkbSetupScreen(graph: AppGraph, onBack: () -> Unit, onStarted: (String) -> U
         AppTopBar(
             title = "Tryout SKB",
             subtitle = "Seleksi Kompetensi Bidang",
-            onBack = { if (generating) job?.cancel() else onBack() },
+            onBack = { if (generating) vm.cancel() else onBack() },
         )
 
         LazyColumn(
@@ -194,7 +159,7 @@ fun SkbSetupScreen(graph: AppGraph, onBack: () -> Unit, onStarted: (String) -> U
                             ChoiceChip(
                                 label = "${p.label} (${p.count} soal · ${p.durationSec / 60} menit)",
                                 selected = paket.id == p.id,
-                                onClick = { paketId = p.id },
+                                onClick = { vm.setPaket(p.id) },
                                 enabled = !generating,
                             )
                         }
@@ -245,7 +210,7 @@ fun SkbSetupScreen(graph: AppGraph, onBack: () -> Unit, onStarted: (String) -> U
                             ChoiceChip(
                                 label = f.label,
                                 selected = field.id == f.id,
-                                onClick = { fieldId = f.id },
+                                onClick = { vm.setField(f.id) },
                                 enabled = !generating,
                             )
                         }
@@ -282,7 +247,7 @@ fun SkbSetupScreen(graph: AppGraph, onBack: () -> Unit, onStarted: (String) -> U
                     Spacer(Modifier.height(6.dp))
                     OutlinedTextField(
                         value = formasi,
-                        onValueChange = { formasi = it },
+                        onValueChange = { vm.setFormasi(it) },
                         modifier = Modifier.fillMaxWidth(),
                         enabled = !generating,
                         singleLine = true,
@@ -372,7 +337,7 @@ fun SkbSetupScreen(graph: AppGraph, onBack: () -> Unit, onStarted: (String) -> U
             if (error != null) {
                 ErrorCard(
                     message = error.orEmpty(),
-                    onRetry = { start() },
+                    onRetry = { vm.start() },
                 )
             }
             if (!configured && !generating) {
@@ -388,12 +353,12 @@ fun SkbSetupScreen(graph: AppGraph, onBack: () -> Unit, onStarted: (String) -> U
             if (generating) {
                 SecondaryButton(
                     text = "Batalkan pembuatan",
-                    onClick = { job?.cancel() },
+                    onClick = { vm.cancel() },
                 )
             } else {
                 PrimaryButton(
                     text = "Mulai Tryout",
-                    onClick = { start() },
+                    onClick = { vm.start() },
                     enabled = configured,
                     loading = generating,
                     icon = Icons.Rounded.PlayArrow,

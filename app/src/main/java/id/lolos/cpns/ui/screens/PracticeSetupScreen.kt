@@ -30,13 +30,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,11 +42,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import id.lolos.cpns.ai.friendlyAiMessage
 import id.lolos.cpns.core.Sections
 import id.lolos.cpns.core.SkbFields
-import id.lolos.cpns.di.AppGraph
 import id.lolos.cpns.ui.components.AiWarningCard
 import id.lolos.cpns.ui.components.AppCard
 import id.lolos.cpns.ui.components.AppTopBar
@@ -61,10 +56,6 @@ import id.lolos.cpns.ui.components.ProgressPanel
 import id.lolos.cpns.ui.components.SecondaryButton
 import id.lolos.cpns.ui.theme.InfoPalette
 import id.lolos.cpns.ui.theme.sectionPalette
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 
 private val CATEGORIES = listOf(Sections.TWK, Sections.TIU, Sections.TKP, Sections.SKB)
 private val COUNTS = listOf(5, 10, 15, 20, 30)
@@ -88,64 +79,35 @@ private fun difficultyDescription(difficulty: String): String = when (difficulty
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PracticeSetupScreen(graph: AppGraph, onBack: () -> Unit, onStarted: (String) -> Unit) {
-    var section by remember { mutableStateOf(Sections.TWK) }
-    var skbFieldId by remember { mutableStateOf(SkbFields.all.first().id) }
-    var formasi by remember { mutableStateOf("") }
-    var count by remember { mutableIntStateOf(10) }
-    var difficulty by remember { mutableStateOf("Campuran") }
-    var topic by remember { mutableStateOf("") }
-
-    var generating by remember { mutableStateOf(false) }
-    var progress by remember { mutableFloatStateOf(0f) }
-    var status by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    var job by remember { mutableStateOf<Job?>(null) }
-
-    val scope = rememberCoroutineScope()
-    val settings by graph.settings.state.collectAsStateWithLifecycle()
-    val configured = settings.ai.isConfigured
-
+fun PracticeSetupScreen(
+    onBack: () -> Unit,
+    onStarted: (String) -> Unit,
+    vm: PracticeSetupViewModel = hiltViewModel(),
+) {
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val section = ui.section
+    val skbFieldId = ui.skbFieldId
+    val formasi = ui.formasi
+    val count = ui.count
+    val difficulty = ui.difficulty
+    val topic = ui.topic
+    val configured = ui.configured
+    val generating = ui.generating
+    val progress = ui.progress
+    val status = ui.status
+    val error = ui.error
     val skbField = SkbFields.byId(skbFieldId)
 
-    fun start() {
-        if (generating) return
-        generating = true
-        error = null
-        progress = 0f
-        status = "Menyiapkan…"
-        job = scope.launch {
-            try {
-                val s = graph.sessionFactory.createPractice(
-                    section = section,
-                    count = count,
-                    topic = topic.trim().ifEmpty { null },
-                    difficulty = difficulty,
-                    field = if (section == Sections.SKB) SkbFields.byId(skbFieldId) else null,
-                    formasi = if (section == Sections.SKB) formasi.trim().ifEmpty { null } else null,
-                ) { p, msg ->
-                    scope.launch(Dispatchers.Main.immediate) {
-                        if (generating) {
-                            progress = p.coerceIn(0f, 1f)
-                            status = msg
-                        }
-                    }
-                }
-                generating = false
-                onStarted(s.id)
-            } catch (e: CancellationException) {
-                generating = false
-                progress = 0f
-                status = "Dibatalkan"
-            } catch (t: Throwable) {
-                generating = false
-                error = friendlyAiMessage(t)
-            }
+    LaunchedEffect(ui.startedSessionId) {
+        val id = ui.startedSessionId
+        if (id != null) {
+            vm.consumeStarted()
+            onStarted(id)
         }
     }
 
     BackHandler {
-        if (generating) job?.cancel() else onBack()
+        if (generating) vm.cancel() else onBack()
     }
 
     Column(
@@ -159,7 +121,7 @@ fun PracticeSetupScreen(graph: AppGraph, onBack: () -> Unit, onStarted: (String)
         AppTopBar(
             title = "Latihan",
             subtitle = "Latihan per Kategori",
-            onBack = { if (generating) job?.cancel() else onBack() },
+            onBack = { if (generating) vm.cancel() else onBack() },
         )
 
         LazyColumn(
@@ -222,7 +184,7 @@ fun PracticeSetupScreen(graph: AppGraph, onBack: () -> Unit, onStarted: (String)
                             ChoiceChip(
                                 label = Sections.label(cat),
                                 selected = section == cat,
-                                onClick = { section = cat },
+                                onClick = { vm.setSection(cat) },
                                 enabled = !generating,
                             )
                         }
@@ -267,7 +229,7 @@ fun PracticeSetupScreen(graph: AppGraph, onBack: () -> Unit, onStarted: (String)
                                 ChoiceChip(
                                     label = f.label,
                                     selected = f.id == skbFieldId,
-                                    onClick = { skbFieldId = f.id },
+                                    onClick = { vm.setSkbField(f.id) },
                                     enabled = !generating,
                                 )
                             }
@@ -281,7 +243,7 @@ fun PracticeSetupScreen(graph: AppGraph, onBack: () -> Unit, onStarted: (String)
                         Spacer(Modifier.height(12.dp))
                         OutlinedTextField(
                             value = formasi,
-                            onValueChange = { formasi = it },
+                            onValueChange = { vm.setFormasi(it) },
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !generating,
                             singleLine = true,
@@ -307,7 +269,7 @@ fun PracticeSetupScreen(graph: AppGraph, onBack: () -> Unit, onStarted: (String)
                             ChoiceChip(
                                 label = n.toString(),
                                 selected = count == n,
-                                onClick = { count = n },
+                                onClick = { vm.setCount(n) },
                                 enabled = !generating,
                             )
                         }
@@ -336,7 +298,7 @@ fun PracticeSetupScreen(graph: AppGraph, onBack: () -> Unit, onStarted: (String)
                             ChoiceChip(
                                 label = d,
                                 selected = difficulty == d,
-                                onClick = { difficulty = d },
+                                onClick = { vm.setDifficulty(d) },
                                 enabled = !generating,
                             )
                         }
@@ -359,7 +321,7 @@ fun PracticeSetupScreen(graph: AppGraph, onBack: () -> Unit, onStarted: (String)
                     Spacer(Modifier.height(6.dp))
                     OutlinedTextField(
                         value = topic,
-                        onValueChange = { topic = it },
+                        onValueChange = { vm.setTopic(it) },
                         modifier = Modifier.fillMaxWidth(),
                         enabled = !generating,
                         singleLine = true,
@@ -409,7 +371,7 @@ fun PracticeSetupScreen(graph: AppGraph, onBack: () -> Unit, onStarted: (String)
             if (error != null) {
                 ErrorCard(
                     message = error.orEmpty(),
-                    onRetry = { start() },
+                    onRetry = { vm.start() },
                 )
             }
             if (!configured && !generating) {
@@ -425,12 +387,12 @@ fun PracticeSetupScreen(graph: AppGraph, onBack: () -> Unit, onStarted: (String)
             if (generating) {
                 SecondaryButton(
                     text = "Batalkan pembuatan",
-                    onClick = { job?.cancel() },
+                    onClick = { vm.cancel() },
                 )
             } else {
                 PrimaryButton(
                     text = "Mulai Latihan",
-                    onClick = { start() },
+                    onClick = { vm.start() },
                     enabled = configured,
                     loading = generating,
                     icon = Icons.Rounded.PlayArrow,
